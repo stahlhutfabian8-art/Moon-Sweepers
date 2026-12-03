@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Lunar Dustworks</title>
+<style>
+:root{color-scheme:dark;--bg:#0b111b;--panel:#111d2b;--line:#334b5d;--cyan:#71e6e3;--gold:#ffcf77}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#eaf3f3;font:14px system-ui,Segoe UI,sans-serif;overflow:hidden}
+canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none}
+#ui{position:fixed;inset:0;pointer-events:none}
+.bar{position:absolute;top:10px;left:10px;right:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.pill,.box{background:#0b1522e8;border:1px solid var(--line);border-radius:8px;padding:8px 11px;backdrop-filter:blur(5px)}
+.pill b{color:var(--cyan)}.right{margin-left:auto}
+.box{position:absolute;left:10px;bottom:10px;max-width:min(460px,90vw);line-height:1.55}
+.buttons{position:absolute;right:10px;bottom:10px;display:flex;gap:6px;pointer-events:auto;flex-wrap:wrap;justify-content:flex-end}
+button{color:#eaf3f3;background:#152739;border:1px solid var(--line);border-radius:7px;padding:9px 12px;font:inherit;cursor:pointer}
+button:hover{border-color:var(--cyan);background:#1c3848}
+#modal{position:fixed;z-index:5;inset:0;display:none;align-items:center;justify-content:center;background:#02070bc9;padding:14px}
+#modal.open{display:flex}.window{width:min(720px,96vw);max-height:90vh;overflow:auto;background:linear-gradient(145deg,#17283a,#0c1521);border:1px solid #456175;border-radius:13px;padding:20px;box-shadow:0 20px 70px #000b}
+h1,h2{color:var(--cyan);margin:0 0 12px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px}
+.card{background:#0b1724;border:1px solid var(--line);border-radius:9px;padding:13px}
+.card h3{margin:0 0 7px}.card p{color:#b4c6ce;line-height:1.45}
+.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+.muted{color:#9aafb9;font-size:12px}
+#toast{position:fixed;z-index:8;top:75px;left:50%;transform:translateX(-50%);opacity:0;background:#10283a;border:1px solid var(--cyan);padding:10px 15px;border-radius:8px;transition:opacity .2s;pointer-events:none}
+#touch{display:none;position:fixed;z-index:3;left:12px;bottom:100px;grid-template-columns:46px 46px 46px;gap:4px}
+#touch button{padding:0;height:46px;background:#0b1522d9;touch-action:none}
+@media(pointer:coarse){#touch{display:grid}.box{bottom:165px}}
+</style>
+</head>
+<body>
+<canvas id="world"></canvas>
+<div id="ui">
+ <div class="bar">
+  <div class="pill">LUNAR <b>DUSTWORKS</b></div>
+  <div class="pill">Credits: <b id="credits">0</b></div>
+  <div class="pill">Dust: <b id="dust">0</b>/<span id="capacity">0</span></div>
+  <div class="pill">Cleaned: <b id="cleaned">0%</b></div>
+  <div class="pill right">Shift <b id="level">1</b></div>
+ </div>
+ <div class="box" id="status"></div>
+ <div class="buttons">
+  <button data-do="shop">Workshop</button><button data-do="build">Build</button>
+  <button data-do="sell">Sell dust</button><button data-do="save">Save</button>
+  <button data-do="pause">Ⅱ</button>
+ </div>
+</div>
+<div id="touch">
+ <button data-key="w" style="grid-column:2">▲</button>
+ <button data-key="a" style="grid-column:1">◀</button>
+ <button data-key="s" style="grid-column:2">▼</button>
+ <button data-key="d" style="grid-column:3">▶</button>
+</div>
+<div id="modal"><div class="window" id="window"></div></div>
+<div id="toast"></div>
+<script>
+(()=>{
+"use strict";
+const cv=document.querySelector("#world"),ctx=cv.getContext("2d"),modal=document.querySelector("#modal"),win=document.querySelector("#window");
+const WORLD={w:2600,h:1900,tile:32};
+const cols=Math.ceil(WORLD.w/WORLD.tile),rows=Math.ceil(WORLD.h/WORLD.tile);
+const fresh=()=>({credits:80,dust:0,capacity:40,level:1,xp:0,brush:1,speed:190,robot:false,robotEnergy:100,robotCapacity:100,robotRate:1,auto:0,tiles:null,player:{x:WORLD.w/2,y:WORLD.h/2+120},robotPos:{x:WORLD.w/2+50,y:WORLD.h/2+130},machines:[],totalCollected:0,totalSold:0,settings:{sound:true}});
+let S;try{S={...fresh(),...JSON.parse(localStorage.getItem("lunar-dustworks")||"{}")};S.player={...fresh().player,...S.player};S.robotPos={...fresh().robotPos,...S.robotPos};S.machines=S.machines||[]}catch{S=fresh()}
+const key={},particles=[];let paused=false,prev=performance.now(),saveTick=0,toastTimeout,mouseClean=false,cam={x:0,y:0};
+function size(){let d=Math.min(devicePixelRatio||1,2);cv.width=innerWidth*d;cv.height=innerHeight*d;cv.style.width=innerWidth+"px";cv.style.height=innerHeight+"px";ctx.setTransform(d,0,0,d,0,0)}addEventListener("resize",size);size();
+function initTiles(){
+ if(S.tiles&&S.tiles.length===cols*rows)return;
+ S.tiles=Array.from({length:cols*rows},(_,i)=>{
+  let x=i%cols,y=Math.floor(i/cols),dist=Math.hypot(x-cols/2,y-rows/2);
+  let edge=Math.random(),dirt=edge<.68?(.25+Math.random()*.75):0;
+  if(dist<3)dirt=0;
+  return {d:dirt,kind:Math.random()<.12?"mineral":"dust"};
+ });
+}
+initTiles();
+function save(){try{localStorage.setItem("lunar-dustworks",JSON.stringify(S));toast("Spielstand gespeichert")}catch{toast("Speichern fehlgeschlagen")}}
+function toast(t){let e=document.querySelector("#toast");e.textContent=t;e.style.opacity=1;clearTimeout(toastTimeout);toastTimeout=setTimeout(()=>e.style.opacity=0,1900)}
+function sound(f=430){if(!S.settings.sound)return;try{let a=new AudioContext(),o=a.createOscillator(),g=a.createGain();o.frequency.value=f;g.gain.value=.035;o.connect(g);g.connect(a.destination);o.start();g.gain.exponentialRampToValueAtTime(.001,a.currentTime+.12);o.stop(a.currentTime+.13)}catch{}}
+function idx(x,y){return Math.floor(y/WORLD.tile)*cols+Math.floor(x/WORLD.tile)}
+function isBlocked(x,y,r=14){
+ if(x<10||y<10||x>WORLD.w-10||y>WORLD.h-10)return true;
+ return obstacles.some(o=>Math.hypot(x-o.x,y-o.y)<r+o.r*.65)
+}
+const obstacles=[];
+for(let i=0;i<100;i++){let x=80+Math.random()*(WORLD.w-160),y=80+Math.random()*(WORLD.h-160);
+ if(Math.hypot(x-WORLD.w/2,y-WORLD.h/2)>130)obstacles.push({x,y,r:10+Math.random()*27,type:Math.random()<.25?"crater":"rock"})}
+const station={x:WORLD.w/2-115,y:WORLD.h/2-90,r:38};
+function move(obj,dx,dy,r=13){
+ let nx=Math.max(10,Math.min(WORLD.w-10,obj.x+dx)),ny=Math.max(10,Math.min(WORLD.h-10,obj.y+dy));
+ if(!isBlocked(nx,obj.y,r))obj.x=nx;if(!isBlocked(obj.x,ny,r))obj.y=ny;
+}
+function clean(x,y,r,rate,dt,collector){
+ let collected=0,step=WORLD.tile,range=Math.ceil(r/step);
+ for(let yy=Math.max(0,Math.floor(y/step)-range);yy<Math.min(rows,Math.floor(y/step)+range+1);yy++)
+ for(let xx=Math.max(0,Math.floor(x/step)-range);xx<Math.min(cols,Math.floor(x/step)+range+1);xx++){
+  let t=S.tiles[yy*cols+xx],cx=xx*step+step/2,cy=yy*step+step/2;
+  if(t.d>0&&Math.hypot(cx-x,cy-y)<r){
+   let amount=Math.min(t.d,dt*rate*.23);
+   if(collector==="player"){let room=Math.max(0,S.capacity-S.dust);amount=Math.min(amount,room/20);S.dust+=amount*20;S.totalCollected+=amount*20}
+   else{S.credits+=amount*1.6;S.totalCollected+=amount*20}
+   t.d-=amount;collected+=amount;
+  }
+ }
+ if(collected>.001){particles.push({x,y,vx:(Math.random()-.5)*35,vy:-15,life:.45});sound(500)}
+ return collected
+}
+function nearestDirt(x,y,range){let best=null,bestD=range;
+ for(let i=0;i<S.tiles.length;i++){let t=S.tiles[i];if(t.d<.08)continue;let tx=(i%cols)*WORLD.tile+16,ty=Math.floor(i/cols)*WORLD.tile+16,d=Math.hypot(tx-x,ty-y);if(d<bestD){bestD=d;best={x:tx,y:ty}}}
+ return best}
+function cleanedPercent(){return 100*(1-S.tiles.reduce((n,t)=>n+t.d,0)/S.tiles.length)}
+function update(dt){
+ if(paused)return;
+ let dx=(key.d||key.arrowright?1:0)-(key.a||key.arrowleft?1:0),dy=(key.s||key.arrowdown?1:0)-(key.w||key.arrowup?1:0);
+ if(dx||dy){let l=Math.hypot(dx,dy);move(S.player,dx/l*S.speed*dt,dy/l*S.speed*dt)}
+ if((mouseClean||key[" "])&&S.dust<S.capacity)clean(S.player.x,S.player.y,26,1.15*S.brush,dt,"player");
+ // Robot chooses dirty patches, collects dust and returns to the station to unload/recharge.
+ if(S.robot){
+  let rp=S.robotPos;
+  if(S.robotEnergy<20||S.dust>=S.capacity){
+   let d=Math.hypot(station.x-rp.x,station.y-rp.y);
+   if(d>22)move(rp,(station.x-rp.x)/d*105*dt,(station.y-rp.y)/d*105*dt,11);
+   else{S.credits+=S.dust;S.totalSold+=S.dust;S.dust=0;S.robotEnergy=Math.min(S.robotCapacity,S.robotEnergy+dt*18)}
+  }else{
+   let target=rp.target;
+   if(!target||Math.hypot(target.x-rp.x,target.y-rp.y)<30)target=rp.target=nearestDirt(rp.x,rp.y,280);
+   if(target){let d=Math.hypot(target.x-rp.x,target.y-rp.y);
+    if(d>26)move(rp,(target.x-rp.x)/d*85*dt,(target.y-rp.y)/d*85*dt,11);
+    else{clean(rp.x,rp.y,30,1.5*S.robotRate,dt,"robot");S.robotEnergy=Math.max(0,S.robotEnergy-dt*.8)}
+   }else S.robotEnergy=Math.min(S.robotCapacity,S.robotEnergy+dt*.3);
+  }
+ }
+ for(const m of S.machines){m.tick=(m.tick||0)+dt;if(m.tick>1){m.tick=0;clean(m.x,m.y,82,1.15*S.auto,1,"auto")}}
+ for(let p of particles){p.x+=p.vx*dt;p.y+=p.vy*dt;p.life-=dt}
+ for(let i=particles.length-1;i>=0;i--)if(particles[i].life<=0)particles.splice(i,1);
+ if(++saveTick>600){saveTick=0;localStorage.setItem("lunar-dustworks",JSON.stringify(S))}
+ updateHud()
+}
+function updateHud(){
+ document.querySelector("#credits").textContent=Math.floor(S.credits);
+ document.querySelector("#dust").textContent=Math.floor(S.dust);
+ document.querySelector("#capacity").textContent=S.capacity;
+ document.querySelector("#cleaned").textContent=cleanedPercent().toFixed(1)+"%";
+ document.querySelector("#level").textContent=S.level;
+ document.querySelector("#status").innerHTML=
+  `🧹 Besen: ${S.brush.toFixed(1)}× · WASD/Pfeile bewegen · Maus halten oder Leertaste reinigen<br>`+
+  `🤖 ${S.robot?"Helfer aktiv · Akku "+Math.floor(S.robotEnergy)+"/"+S.robotCapacity:"Kein Helfer"} · Maschinen: ${S.machines.length}<br>`+
+  `📦 Gehe zur Basis und drücke <b>E</b>, um Staub zu verkaufen. <span class="muted">B = Bau-Menü</span>`;
+}
+function draw(){
+ let w=innerWidth,h=innerHeight;
+ cam.x=Math.max(0,Math.min(WORLD.w-w,S.player.x-w/2));cam.y=Math.max(0,Math.min(WORLD.h-h,S.player.y-h/2));
+ ctx.clearRect(0,0,w,h);ctx.fillStyle="#77766f";ctx.fillRect(0,0,w,h);
+ let x0=Math.floor(cam.x/WORLD.tile),x1=Math.min(cols,Math.ceil((cam.x+w)/WORLD.tile)+1);
+ let y0=Math.floor(cam.y/WORLD.tile),y1=Math.min(rows,Math.ceil((cam.y+h)/WORLD.tile)+1);
+ for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++){
+  let t=S.tiles[y*cols+x],sx=x*WORLD.tile-cam.x,sy=y*WORLD.tile-cam.y;
+  let v=(x*17+y*23)%11;
+  ctx.fillStyle=t.d>0?`rgb(${91+v},${82+v},${72+v})`:`rgb(${120+v},${119+v},${113+v})`;
+  ctx.fillRect(sx,sy,WORLD.tile,WORLD.tile);
+  if(t.d>.12){ctx.globalAlpha=t.d*.55;ctx.fillStyle=t.kind==="mineral"?"#a8c9bd":"#766452";ctx.beginPath();ctx.arc(sx+16,sy+16,3+t.d*8,0,Math.PI*2);ctx.fill();ctx.globalAlpha=1}
+ }
+ // footprints
+ ctx.strokeStyle="#4a494455";ctx.lineWidth=3;
+ for(let k=0;k<8;k++){let x=S.player.x-cam.x-k*10,y=S.player.y-cam.y+18;ctx.beginPath();ctx.ellipse(x,y,3,6,0,0,Math.PI*2);ctx.stroke()}
+ for(const o of obstacles){let x=o.x-cam.x,y=o.y-cam.y;if(x<-70||y<-70||x>w+70||y>h+70)continue;
+  ctx.fillStyle=o.type==="crater"?"#504d51":"#34363a";ctx.beginPath();ctx.ellipse(x,y,o.r,o.r*.65,0,0,Math.PI*2);ctx.fill();
+  ctx.strokeStyle="#b8b2a433";ctx.stroke()
+ }
+ // Base / selling station
+ let sx=station.x-cam.x,sy=station.y-cam.y;
+ ctx.fillStyle="#1d3948";ctx.fillRect(sx-45,sy-30,90,60);ctx.strokeStyle="#7de4df";ctx.strokeRect(sx-45,sy-30,90,60);
+ ctx.fillStyle="#d6e5df";ctx.font="12px system-ui";ctx.fillText("LUNAR DEPOT",sx-38,sy+5);
+ // automated machines
+ for(const m of S.machines){let x=m.x-cam.x,y=m.y-cam.y;ctx.fillStyle="#e0b759";ctx.fillRect(x-14,y-14,28,28);ctx.fillStyle="#13212a";ctx.fillRect(x-7,y-7,14,14)}
+ // Robot
+ if(S.robot){let x=S.robotPos.x-cam.x,y=S.robotPos.y-cam.y;ctx.fillStyle="#65d7d2";ctx.fillRect(x-12,y-10,24,18);ctx.fillStyle="#10212a";ctx.fillRect(x-7,y-5,14,6);ctx.fillStyle="#f1ce6b";ctx.fillRect(x-8,y+9,5,4);ctx.fillRect(x+4,y+9,5,4)}
+ // Player
+ let px=S.player.x-cam.x,py=S.player.y-cam.y;ctx.fillStyle="#dce8e7";ctx.beginPath();ctx.arc(px,py,11,0,Math.PI*2);ctx.fill();ctx.fillStyle="#59d3df";ctx.fillRect(px-6,py-5,12,7);
+ for(const p of particles){ctx.globalAlpha=Math.max(0,p.life/.45);ctx.fillStyle="#e7d4ae";ctx.beginPath();ctx.arc(p.x-cam.x,p.y-cam.y,2,0,Math.PI*2);ctx.fill()}ctx.globalAlpha=1;
+}
+function frame(now){let dt=Math.min(.05,(now-prev)/1000);prev=now;update(dt);draw();requestAnimationFrame(frame)}requestAnimationFrame(frame);
+function open(title,html){paused=true;modal.classList.add("open");win.innerHTML=`<h2>${title}</h2>${html}<div class="actions"><button data-do="close">Zurück zum Mond</button></div>`}
+function close(){modal.classList.remove("open");paused=false}
+function price(base,level){return Math.floor(base*(1+level*.7))}
+function shop(){
+ let cards=[
+  ["Bürste verbessern",`Stufe ${S.brush.toFixed(1)} · schneller reinigen`,price(55,Math.floor(S.brush-1)),"brush"],
+  ["Staubbehälter",`Kapazität ${S.capacity}`,price(65,S.capacity/40-1),"capacity"],
+  ["Spieleranzug",`Lauftempo ${Math.floor(S.speed)}`,price(70,(S.speed-190)/25),"speed"],
+  ["Autonomer Mite-Roboter",S.robot?"Bereits freigeschaltet":"Fährt selbstständig, reinigt und kehrt zum Depot zurück.",220,"robot"],
+  ["Robot-Akku",`Kapazität ${S.robotCapacity}`,price(100,S.robotCapacity/100-1),"battery"],
+  ["Auto-Scrubber",`Automatische Maschine: ${S.machines.length} · Leistung ${S.auto.toFixed(1)}×`,price(260,S.auto),"machine"]
+ ];
+ open("Workshop",`<p>Verkaufe Mondstaub am Depot, um Upgrades und Maschinen zu finanzieren. Upgrades verändern die Spielwerte direkt.</p><div class="grid">${cards.map(([n,d,c,id])=>`<div class="card"><h3>${n}</h3><p>${d}</p><button data-buy="${id}" ${S.credits<c?"disabled":""}>Kaufen · ${c} Credits</button></div>`).join("")}</div>`)
+}
+function build(){
+ open("Bau-Menü",`<p>Platziere eine automatische Reinigungsmaschine in deiner Nähe. Sie sammelt Staub, den du später am Depot verkaufen kannst.</p>
+ <div class="card"><h3>Auto-Scrubber</h3><p>Kostet 260 Credits. Reinigt dauerhaft einen Bereich um deinen aktuellen Standort.</p><button data-do="place">Maschine platzieren · 260 Credits</button></div>`)
+}
+function doAction(a,id){
+ if(a==="close")close();
+ if(a==="pause")open("Pause",`<p>Dein Fortschritt wird automatisch gespeichert.</p><button data-do="save">Jetzt speichern</button>`);
+ if(a==="save"){localStorage.setItem("lunar-dustworks",JSON.stringify(S));toast("Spielstand gespeichert")}
+ if(a==="shop")shop();
+ if(a==="build")build();
+ if(a==="sell"){
+  if(Math.hypot(S.player.x-station.x,S.player.y-station.y)>120){toast("Du musst beim Lunar Depot sein.");return}
+  if(S.dust<=0){toast("Dein Staubbehälter ist leer.");return}
+  let earned=Math.floor(S.dust);S.credits+=earned;S.totalSold+=S.dust;S.dust=0;S.xp+=earned;
+  while(S.xp>=S.level*100){S.xp-=S.level*100;S.level++;S.credits+=50;toast("Schichtlevel "+S.level+" erreicht! +50 Credits")}
+  sound(780);toast("Mondstaub verkauft: +"+earned+" Credits");updateHud()
+ }
+ if(a==="place"){
+  if(S.credits<260){toast("Nicht genug Credits.");return}
+  S.credits-=260;S.machines.push({x:S.player.x+35,y:S.player.y+20,tick:0});S.auto+=1;close();toast("Auto-Scrubber installiert.");sound(680)
+ }
+}
+document.addEventListener("click",e=>{
+ let action=e.target.closest("[data-do]");if(action){doAction(action.dataset.do);return}
+ let buy=e.target.closest("[data-buy]");if(!buy)return;
+ let id=buy.dataset.buy;
+ if(id==="robot"&&!S.robot){if(S.credits<220)return;S.credits-=220;S.robot=true;S.robotEnergy=S.robotCapacity;toast("Mite-Roboter freigeschaltet!")}
+ else if(id==="brush"){let c=price(55,Math.floor(S.brush-1));if(S.credits<c)return;S.credits-=c;S.brush+=.25}
+ else if(id==="capacity"){let c=price(65,S.capacity/40-1);if(S.credits<c)return;S.credits-=c;S.capacity+=40}
+ else if(id==="speed"){let c=price(70,(S.speed-190)/25);if(S.credits<c)return;S.credits-=c;S.speed+=25}
+ else if(id==="battery"){let c=price(100,S.robotCapacity/100-1);if(S.credits<c)return;S.credits-=c;S.robotCapacity+=50;S.robotEnergy+=50}
+ else if(id==="machine"){let c=price(260,S.auto);if(S.credits<c)return;S.credits-=c;S.auto+=.45;S.machines.push({x:S.player.x+30,y:S.player.y+25,tick:0});toast("Auto-Scrubber gekauft und platziert.")}
+ sound(650);shop();updateHud();localStorage.setItem("lunar-dustworks",JSON.stringify(S))
+});
+addEventListener("keydown",e=>{
+ let k=e.key.toLowerCase();if([" ","arrowup","arrowdown","arrowleft","arrowright"].includes(k))e.preventDefault();
+ if(k==="escape"){modal.classList.contains("open")?close():doAction("pause");return}
+ if(k==="b"){build();return}
+ if(k==="e"){if(Math.hypot(S.player.x-station.x,S.player.y-station.y)<130)doAction("sell");else toast("Kein Depot in der Nähe.");return}
+ key[k]=true;if(k===" ")mouseClean=true
+});
+addEventListener("keyup",e=>{let k=e.key.toLowerCase();key[k]=false;if(k===" ")mouseClean=false});
+cv.addEventListener("pointerdown",e=>{if(modal.classList.contains("open"))return;mouseClean=true});
+addEventListener("pointerup",()=>mouseClean=false);
+document.querySelectorAll("[data-key]").forEach(b=>{let k=b.dataset.key;b.addEventListener("pointerdown",e=>{e.preventDefault();key[k]=true});["pointerup","pointercancel","pointerleave"].forEach(n=>b.addEventListener(n,()=>key[k]=false))});
+addEventListener("beforeunload",()=>localStorage.setItem("lunar-dustworks",JSON.stringify(S)));
+updateHud();
+})();
+</script>
+</body>
+</html>
